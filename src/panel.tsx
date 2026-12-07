@@ -186,7 +186,14 @@ function loadAppDrafts(app: BridgeAppSnapshot | undefined, snap: BridgeSnapshot)
 function syncDraftsFromSnapshot(snap: BridgeSnapshot): void {
   const apps = resolvedApps(snap)
   const currentSelectedId = read(selectedAppIdAtom)
-  const selected = apps.find((a) => a.appId === currentSelectedId) ?? apps[0]
+  const reg = snap.registration
+  let selected = apps.find((a) => a.appId === currentSelectedId)
+  if (!selected && reg.mode === 'replace' && reg.targetAppId) {
+    selected = apps.find((a) => a.appId === reg.targetAppId)
+  }
+  if (!selected) {
+    selected = apps[0]
+  }
   const nextSelectedId = selected?.appId ?? null
   if (nextSelectedId !== currentSelectedId) {
     set(selectedAppIdAtom, nextSelectedId)
@@ -197,17 +204,6 @@ function syncDraftsFromSnapshot(snap: BridgeSnapshot): void {
   if (read(draftSyncedAppIdAtom) !== targetKey) {
     loadAppDrafts(selected, snap)
     set(draftSyncedAppIdAtom, targetKey)
-  } else {
-    if (!read(appIdDraftAtom) && (selected?.appId || snap.appId)) {
-      set(appIdDraftAtom, selected?.appId || snap.appId)
-    }
-    if (!read(targetBotDraftAtom) && (selected?.targetBot || snap.targetBot)) {
-      set(targetBotDraftAtom, selected?.targetBot || snap.targetBot)
-    }
-  }
-
-  if (!read(timeoutDraftAtom) && snap.requestTimeoutSec) {
-    set(timeoutDraftAtom, String(snap.requestTimeoutSec))
   }
 }
 
@@ -225,11 +221,15 @@ function openAppSettings(app: BridgeAppSnapshot, snap: BridgeSnapshot): void {
 
 function beginEditBasic(app: BridgeAppSnapshot, snap: BridgeSnapshot): void {
   loadBasicDrafts(app, snap)
+  set(confirmRevokeAppIdAtom, null)
+  set(confirmDeleteAppIdAtom, null)
   set(editingBasicAtom, true)
 }
 
 function cancelEditBasic(app: BridgeAppSnapshot, snap: BridgeSnapshot): void {
   loadBasicDrafts(app, snap)
+  set(confirmRevokeAppIdAtom, null)
+  set(confirmDeleteAppIdAtom, null)
   set(editingBasicAtom, false)
 }
 
@@ -246,11 +246,14 @@ function cancelEditOwnerName(app: BridgeAppSnapshot): void {
 
 function beginEditCredentials(app: BridgeAppSnapshot, snap: BridgeSnapshot): void {
   loadCredentialDrafts(app, snap)
+  set(confirmDeleteAppIdAtom, null)
+  set(replaceDisclosureOpenAtom, false)
   set(editingCredentialsAtom, true)
 }
 
 function cancelEditCredentials(app: BridgeAppSnapshot, snap: BridgeSnapshot): void {
   loadCredentialDrafts(app, snap)
+  set(confirmDeleteAppIdAtom, null)
   set(replaceDisclosureOpenAtom, false)
   set(editingCredentialsAtom, false)
 }
@@ -302,6 +305,8 @@ async function handleClearSecret(snap: BridgeSnapshot, appId?: string): Promise<
   await runAction('clearSecret', async () => {
     await plugin.request('bridge.clearSecret', scopedAppArg(snap, appId))
     set(secretDraftAtom, '')
+    set(confirmDeleteAppIdAtom, null)
+    set(replaceDisclosureOpenAtom, false)
     set(editingCredentialsAtom, false)
     set(noticeAtom, { tone: 'neutral', text: '已清除 App Secret 并断开长连接。' })
     await refreshSnapshot()
@@ -323,6 +328,8 @@ async function handleSaveCredentials(snap: BridgeSnapshot, selected: BridgeAppSn
   const domainChanged = nextDomain !== selected.domain
 
   if (!idChanged && !domainChanged && !nextSecret) {
+    set(confirmDeleteAppIdAtom, null)
+    set(replaceDisclosureOpenAtom, false)
     set(editingCredentialsAtom, false)
     set(noticeAtom, { tone: 'neutral', text: '凭证配置未变更。' })
     return
@@ -335,6 +342,8 @@ async function handleSaveCredentials(snap: BridgeSnapshot, selected: BridgeAppSn
         appSecret: nextSecret
       })
       set(secretDraftAtom, '')
+      set(confirmDeleteAppIdAtom, null)
+      set(replaceDisclosureOpenAtom, false)
       set(editingCredentialsAtom, false)
       set(noticeAtom, {
         tone: 'success',
@@ -353,20 +362,20 @@ async function handleSaveCredentials(snap: BridgeSnapshot, selected: BridgeAppSn
         ...(nextSecret ? { appSecret: nextSecret } : {})
       })
       set(snapshotAtom, nextSnap)
-      if (idChanged) {
-        set(selectedAppIdAtom, nextAppId)
-        set(draftSyncedAppIdAtom, nextAppId)
-      }
+      const updatedApp = resolvedApps(nextSnap).find((a) => a.appId === nextAppId)
+      set(selectedAppIdAtom, nextAppId)
+      set(draftSyncedAppIdAtom, nextAppId)
+      loadAppDrafts(updatedApp, nextSnap)
     } else {
       const patch: SettingsPatch & { appId?: string } = {}
       if (idChanged) patch.appId = nextAppId
       if (domainChanged) patch.domain = nextDomain
       const nextSnap = await plugin.request('bridge.updateSettings', patch)
       set(snapshotAtom, nextSnap)
-      if (idChanged) {
-        set(selectedAppIdAtom, nextAppId)
-        set(draftSyncedAppIdAtom, nextAppId)
-      }
+      const updatedApp = resolvedApps(nextSnap).find((a) => a.appId === nextAppId)
+      set(selectedAppIdAtom, nextAppId)
+      set(draftSyncedAppIdAtom, nextAppId)
+      loadAppDrafts(updatedApp, nextSnap)
       if (nextSecret) {
         await plugin.request('bridge.saveSecret', {
           ...scopedAppArg(nextSnap, nextAppId),
@@ -377,6 +386,8 @@ async function handleSaveCredentials(snap: BridgeSnapshot, selected: BridgeAppSn
     }
 
     set(secretDraftAtom, '')
+    set(confirmDeleteAppIdAtom, null)
+    set(replaceDisclosureOpenAtom, false)
     set(editingCredentialsAtom, false)
     set(noticeAtom, {
       tone: 'success',
@@ -489,6 +500,7 @@ async function handleStartRegistration(options: {
         addNew: true,
         ...(targetBot ? { targetBot } : {})
       }
+      set(addTabAtom, 'oneclick')
       set(addingAppAtom, false)
     } else if (options.addNew) {
       const oneClickTarget = (options.targetBot ?? read(addOneClickTargetBotAtom)).trim()
@@ -654,7 +666,7 @@ async function handleDeleteApp(appId: string): Promise<void> {
     set(snapshotAtom, nextSnap)
     set(draftSyncedAppIdAtom, null)
     syncDraftsFromSnapshot(nextSnap)
-    if (resolvedApps(nextSnap).length > 0 && read(activeTabAtom) === 'settings') {
+    if (read(activeTabAtom) === 'settings') {
       set(activeTabAtom, 'apps')
     }
     set(noticeAtom, { tone: 'neutral', text: `已删除飞书应用 ${appId} 及其密钥和配对状态。` })
@@ -869,6 +881,10 @@ function joinWithDots(items: ReadonlyArray<{ key: string; node: OrcaNode } | nul
   return out
 }
 
+function isReplaceRegistration(reg: AppRegistrationSnapshot): boolean {
+  return reg.mode === 'replace' || (!reg.mode && Boolean(reg.targetAppId))
+}
+
 function registrationResultVisible(reg: AppRegistrationSnapshot): boolean {
   return (
     (reg.state === 'succeeded' || reg.state === 'failed' || reg.state === 'cancelled') &&
@@ -1075,7 +1091,7 @@ function renderAddAppCard(
 
   return (
     <Card
-      title={isInitialEmpty ? '添加飞书应用' : '添加飞书应用'}
+      title="添加飞书应用"
       description="每个飞书自建应用独立长连接，1 对 1 绑定本机 Orca Bot"
     >
       <Stack gap="sm">
@@ -1112,13 +1128,13 @@ function renderAddAppCard(
                   {useAddNew ? (
                     <Stack gap="xs">
                       <Input
-                        label="Target Orca Bot"
+                        label="绑定 Orca Bot"
                         placeholder="例如：Coder / 开发专家（将自动匹配已有 Webhook 路由）"
                         value={read(addOneClickTargetBotAtom)}
                         onChange={(v) => set(addOneClickTargetBotAtom, v)}
                       />
                       <Input
-                        label="Orca Bot Webhook URL（可选）"
+                        label="Webhook URL（可选）"
                         type="password"
                         placeholder="留空时自动按 Bot 名称从已有路由匹配；也可手动粘贴"
                         value={read(addOneClickWebhookAtom)}
@@ -1193,7 +1209,7 @@ function renderAddAppCard(
                 onChange={(v) => set(addManualDomainAtom, v)}
               />
               <Input
-                label="新应用 Target Orca Bot"
+                label="新应用绑定 Orca Bot"
                 placeholder="例如：Coder / 开发专家"
                 value={read(addManualTargetBotAtom)}
                 onChange={(v) => set(addManualTargetBotAtom, v)}
@@ -1549,11 +1565,73 @@ function renderAppRow(
   )
 }
 
-function renderAppsTab(snap: BridgeSnapshot, apps: BridgeAppSnapshot[], busy: string | null): OrcaNode {
+function renderUnboundBotsCollapsible(
+  snap: BridgeSnapshot,
+  defaultOpen: boolean,
+  busy: string | null
+): OrcaNode {
   const unboundBots = getUnboundDiscoveredBots(snap)
+  if (unboundBots.length === 0) return null
   const reg = snap.registration
   const waitingAny = reg.state === 'waiting' && Boolean(reg.verificationUrl)
 
+  return (
+    <Collapsible title={`未接入飞书的本地 Bot (${unboundBots.length})`} defaultOpen={defaultOpen}>
+      <Stack gap="xs">
+        {joinWithSeparators(
+          unboundBots.map((bot) => ({
+            key: bot.name,
+            node: (
+              <Row key={bot.name} justify="between" align="center" wrap gap="xs">
+                <Stack gap="none">
+                  <Text weight="semibold" size="sm">
+                    {bot.name}
+                  </Text>
+                  <Text size="xs" muted>
+                    {bot.webhookConfigured
+                      ? `已匹配路由（${bot.webhookUrlPreview}）· 自动继承群与 Owner`
+                      : '待配置 Webhook · 自动继承群与 Owner'}
+                  </Text>
+                </Stack>
+                <Row gap="xs">
+                  <Button
+                    size="xs"
+                    variant="solid"
+                    icon="rocket"
+                    disabled={busy !== null || waitingAny}
+                    onPress={() =>
+                      void handleStartRegistration({
+                        addNew: true,
+                        targetBot: bot.name,
+                        quickAdd: true
+                      })
+                    }
+                  >
+                    一键创建
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={busy !== null}
+                    onPress={() => {
+                      set(addManualTargetBotAtom, bot.name)
+                      set(addTabAtom, 'manual')
+                      if (resolvedApps(snap).length > 0) set(addingAppAtom, true)
+                    }}
+                  >
+                    手动
+                  </Button>
+                </Row>
+              </Row>
+            )
+          }))
+        )}
+      </Stack>
+    </Collapsible>
+  )
+}
+
+function renderAppsTab(snap: BridgeSnapshot, apps: BridgeAppSnapshot[], busy: string | null): OrcaNode {
   return (
     <Stack gap="sm">
       <Row justify="between" align="center" wrap gap="xs">
@@ -1595,60 +1673,7 @@ function renderAppsTab(snap: BridgeSnapshot, apps: BridgeAppSnapshot[], busy: st
         </Stack>
       </Box>
 
-      {unboundBots.length > 0 ? (
-        <Collapsible title={`未接入飞书的本地 Bot (${unboundBots.length})`} defaultOpen={false}>
-          <Stack gap="xs">
-            {joinWithSeparators(
-              unboundBots.map((bot) => ({
-                key: bot.name,
-                node: (
-                  <Row key={bot.name} justify="between" align="center" wrap gap="xs">
-                    <Stack gap="none">
-                      <Text weight="semibold" size="sm">
-                        {bot.name}
-                      </Text>
-                      <Text size="xs" muted>
-                        {bot.webhookConfigured
-                          ? `已匹配路由（${bot.webhookUrlPreview}）· 自动继承群与 Owner`
-                          : '待配置 Webhook · 自动继承群与 Owner'}
-                      </Text>
-                    </Stack>
-                    <Row gap="xs">
-                      <Button
-                        size="xs"
-                        variant="solid"
-                        icon="rocket"
-                        disabled={busy !== null || waitingAny}
-                        onPress={() =>
-                          void handleStartRegistration({
-                            addNew: true,
-                            targetBot: bot.name,
-                            quickAdd: true
-                          })
-                        }
-                      >
-                        一键创建
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={busy !== null}
-                        onPress={() => {
-                          set(addManualTargetBotAtom, bot.name)
-                          set(addTabAtom, 'manual')
-                          set(addingAppAtom, true)
-                        }}
-                      >
-                        手动
-                      </Button>
-                    </Row>
-                  </Row>
-                )
-              }))
-            )}
-          </Stack>
-        </Collapsible>
-      ) : null}
+      {renderUnboundBotsCollapsible(snap, false, busy)}
     </Stack>
   )
 }
@@ -1814,10 +1839,9 @@ function renderSettingsTab(
     credentialItems.push({ label: 'Bot Open ID', value: conn.botOpenId, code: true })
   }
 
-  const isReplaceRegistration =
-    snap.registration.mode === 'replace' || Boolean(snap.registration.targetAppId)
+  const replaceRegistration = isReplaceRegistration(snap.registration)
   const replaceRegActive =
-    isReplaceRegistration &&
+    replaceRegistration &&
     (!snap.registration.targetAppId || snap.registration.targetAppId === selected.appId) &&
     ((snap.registration.state === 'waiting' && Boolean(snap.registration.verificationUrl)) ||
       registrationResultVisible(snap.registration))
@@ -1870,13 +1894,13 @@ function renderSettingsTab(
           ) : (
             <Stack gap="xs">
               <Input
-                label="Target Orca Bot"
+                label="绑定 Orca Bot"
                 placeholder="MyBot"
                 value={read(targetBotDraftAtom)}
                 onChange={(v) => set(targetBotDraftAtom, v)}
               />
               <Input
-                label="Orca Bot Webhook URL"
+                label="Webhook URL"
                 type="password"
                 placeholder={
                   selected.webhookConfigured
@@ -1887,7 +1911,7 @@ function renderSettingsTab(
                 onChange={(v) => set(webhookDraftAtom, v)}
               />
               <Input
-                label="Allowed Group Chat IDs"
+                label="白名单群"
                 placeholder="oc_xxxx, oc_yyyy"
                 value={read(allowedChatIdsDraftAtom)}
                 onChange={(v) => set(allowedChatIdsDraftAtom, v)}
@@ -1911,7 +1935,7 @@ function renderSettingsTab(
                 }}
               />
               <Input
-                label="Request Timeout (s)"
+                label="请求超时（秒）"
                 placeholder="600"
                 value={read(timeoutDraftAtom)}
                 onChange={(v) => set(timeoutDraftAtom, v)}
@@ -1922,7 +1946,7 @@ function renderSettingsTab(
                     仅当同一飞书机器人还需通过 /BotName 分发给多个 Orca Bot 时填写；格式为 BotName=https://...（每行一条）。留空保持原配置不变。
                   </Text>
                   <Input
-                    label="Additional Bot Routes"
+                    label="额外 Bot 路由"
                     type="password"
                     placeholder="留空保持不变；例如 Coder=https://..."
                     value={read(botRoutesDraftAtom)}
@@ -2392,10 +2416,9 @@ export default function LarkBotPanel() {
   const selected = getSelectedApp(snap)
   const addingOpen = read(addingAppAtom)
   const showAddCard = apps.length === 0 || addingOpen
-  const isReplaceRegistration =
-    snap.registration.mode === 'replace' || Boolean(snap.registration.targetAppId)
+  const replaceRegistration = isReplaceRegistration(snap.registration)
   const addRegActive =
-    !isReplaceRegistration &&
+    !replaceRegistration &&
     ((snap.registration.state === 'waiting' && Boolean(snap.registration.verificationUrl)) ||
       registrationResultVisible(snap.registration))
 
@@ -2432,12 +2455,14 @@ export default function LarkBotPanel() {
 
       {showAddCard ? renderAddAppCard(snap, busy, apps.length === 0, addRegActive) : null}
 
+      {apps.length === 0 ? renderUnboundBotsCollapsible(snap, true, busy) : null}
+
       {apps.length > 0 && !showAddCard && addRegActive
         ? renderOneClickWaitingOrResult(
             snap.registration,
             snap.registration.targetBot
               ? { addNew: true, targetBot: snap.registration.targetBot, quickAdd: true }
-              : { addNew: apps.length > 1 },
+              : { addNew: true },
             busy
           )
         : null}
@@ -2446,7 +2471,13 @@ export default function LarkBotPanel() {
         <Tabs
           label="主导航"
           value={currentTab}
-          onChange={(v) => set(activeTabAtom, v === 'requests' || v === 'settings' ? v : 'apps')}
+          onChange={(v) => {
+            const nextTab = v === 'requests' || v === 'settings' ? v : 'apps'
+            if (read(activeTabAtom) === 'settings' && nextTab !== 'settings') {
+              resetEditAndConfirmStates()
+            }
+            set(activeTabAtom, nextTab)
+          }}
         >
           <Tab value="apps" label={`应用 (${apps.length})`} icon="bot">
             {renderAppsTab(snap, apps, busy)}

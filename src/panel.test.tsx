@@ -12,7 +12,7 @@ afterEach(async () => {
 })
 
 const LINK = 'https://open.feishu.cn/page/launcher?user_code=ABCD-EFGH&from=sdk&tp=sdk&createOnly=true'
-const EMOJI_RE = /[✓✗⚠]/u
+const EMOJI_RE = /[\p{Extended_Pictographic}\u2600-\u27BF✓✗⚠]/u
 
 function codeViews(target: TestPanel): string[] {
   return target.findAll({ type: 'CodeView' }).map((el) => String(el.props.code))
@@ -452,19 +452,19 @@ test('settings read-only mode, edit/save/cancel for Section 1 & Section 3, and a
 
   // Section 1: click 编辑 -> validate timeout -> save -> returns to read-only.
   await view.press({ text: '编辑' })
-  assert.equal(view.valueOf({ label: 'Request Timeout (s)' }), '600')
+  assert.equal(view.valueOf({ label: '请求超时（秒）' }), '600')
   assert.ok(view.find({ text: /im:message\.group_msg/ }))
   assert.ok(view.find({ text: /群聊「引用消息」上下文/ }))
 
   // Invalid timeout rejected locally without worker call.
-  await view.type({ label: 'Request Timeout (s)' }, '4000', { replace: true })
+  await view.type({ label: '请求超时（秒）' }, '4000', { replace: true })
   await view.press({ text: '保存' })
   assert.equal(upserts.length, 0)
   assert.equal(settingsPatches.length, 0)
   assert.ok(view.find({ text: /5–3600/ }))
 
   // Valid update: timeout 900 + allowGroupPrefixWithoutMention + owner-dm.
-  await view.type({ label: 'Request Timeout (s)' }, '900', { replace: true })
+  await view.type({ label: '请求超时（秒）' }, '900', { replace: true })
   await view.toggle({ label: 'Owner 免 @机器人 直接 /<BotName> 触发' })
   await view.select({ label: '群聊回复方式' }, 'owner-dm')
   await view.press({ text: '保存' })
@@ -491,7 +491,7 @@ test('settings read-only mode, edit/save/cancel for Section 1 & Section 3, and a
   await view.press({ text: '改备注' })
   await view.press({ text: '修改凭证' })
   await view.press({ text: '删除应用' })
-  assert.ok(view.find({ label: 'Target Orca Bot' }))
+  assert.ok(view.find({ label: '绑定 Orca Bot' }))
   assert.ok(view.find({ label: 'Owner 备注名称' }))
   assert.ok(view.find({ label: 'Feishu App ID' }))
   assert.ok(view.find({ text: '确认删除' }))
@@ -503,7 +503,7 @@ test('settings read-only mode, edit/save/cancel for Section 1 & Section 3, and a
 
   // Cancel restores read-only without mutating.
   await view.press({ text: '编辑' })
-  await view.type({ label: 'Target Orca Bot' }, 'UnsavedBot', { replace: true })
+  await view.type({ label: '绑定 Orca Bot' }, 'UnsavedBot', { replace: true })
   await view.press({ text: '取消' })
   assert.equal(view.findAll({ type: 'Input' }).length, 0)
   assert.equal(upserts.length, 1)
@@ -569,7 +569,7 @@ test('single-app settings: saves/clears secret safely without leakage and update
 
   // Section 1 in single-app mode saves via bridge.updateSettings.
   await view.press({ text: '编辑' })
-  await view.type({ label: 'Request Timeout (s)' }, '720', { replace: true })
+  await view.type({ label: '请求超时（秒）' }, '720', { replace: true })
   await view.toggle({ label: 'Owner 免 @机器人 直接 /<BotName> 触发' })
   await view.select({ label: '群聊回复方式' }, 'owner-dm')
   await view.press({ text: '保存' })
@@ -966,7 +966,7 @@ test('Apps tab: all-green single-line summary & hidden setup wizard, inline issu
   const manualBtns = view.findAll({ text: '手动' })
   assert.equal(manualBtns.length, 2)
   await view.press(manualBtns[1])
-  assert.equal(view.valueOf({ label: '新应用 Target Orca Bot' }), '运维小助手')
+  assert.equal(view.valueOf({ label: '新应用绑定 Orca Bot' }), '运维小助手')
 
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
@@ -1126,7 +1126,7 @@ test('unconfigured one-click creation lifecycle, replace in Settings Section 3, 
   assert.ok(view.find({ text: /已取消一键创建/ }))
   assert.equal(codeViews(view).includes(LINK), false)
 
-  // Succeeded transitions into 3-tab shell and shows success callout once above tabs.
+  // Succeeded transitions into 3-tab shell and shows success callout once above tabs even with mode:'primary' & targetAppId (B1).
   await view.post(
     'bridge.snapshot',
     makeSnapshot({
@@ -1134,7 +1134,10 @@ test('unconfigured one-click creation lifecycle, replace in Settings Section 3, 
       hasAppSecret: true,
       registration: {
         state: 'succeeded',
+        mode: 'primary',
         appId: 'cli_created_app',
+        targetAppId: 'cli_created_app',
+        targetBot: 'MyBot',
         brand: 'feishu',
         ownerPrebound: true,
         followUpUrl: 'https://open.feishu.cn/page/launcher?clientID=cli_created_app&addons=H4sI',
@@ -1288,4 +1291,356 @@ test('setup commands quote paths with spaces and quotes so both the shell and Or
     buildMcpToolCommand('/opt/$HOME/x/scripts/mcp-bridge.mjs', '豆芽'),
     `orca bot tools add "node '/opt/\\$HOME/x/scripts/mcp-bridge.mjs'" --name lark-bridge --bot '豆芽'`
   )
+})
+
+test('B1 regressions: mode add with targetAppId shows success callout and single-app failed add retries with addNew: true', async () => {
+  const starts: unknown[] = []
+  let state = makeSnapshot({
+    appId: 'cli_existing_1',
+    hasAppSecret: true,
+    registration: {
+      state: 'failed',
+      mode: 'add',
+      errorCode: 'access_denied',
+      error: '在飞书确认页拒绝了创建应用',
+      finishedAt: 1_795_666_800_000
+    }
+  })
+
+  const host = mockHost({
+    requests: {
+      'bridge.getSnapshot': () => state,
+      'bridge.startAppRegistration': (input) => {
+        starts.push(input)
+        state = {
+          ...state,
+          registration: {
+            state: 'waiting',
+            mode: 'add',
+            verificationUrl: LINK,
+            startedAt: 1_795_666_850_000,
+            expiresAt: 1_795_667_450_000
+          }
+        }
+        return state.registration
+      }
+    }
+  })
+
+  view = await mount(panel, { host })
+  assert.ok(view.find({ text: /在飞书确认页拒绝了创建应用/ }))
+  await view.press({ text: '重新一键创建' })
+  assert.deepEqual(starts, [{ addNew: true }])
+
+  // Succeeded add with both appId and targetAppId renders success Callout once above tabs.
+  const secondApp: BridgeAppSnapshot = {
+    ...state.apps[0],
+    appId: 'cli_added_2',
+    targetBot: 'Coder',
+    legacyPrimary: false
+  }
+  await view.post('bridge.snapshot', {
+    ...state,
+    apps: [state.apps[0], secondApp],
+    registration: {
+      state: 'succeeded',
+      mode: 'add',
+      appId: 'cli_added_2',
+      targetAppId: 'cli_added_2',
+      targetBot: 'Coder',
+      brand: 'feishu',
+      ownerPrebound: true,
+      finishedAt: 1_795_666_900_000
+    }
+  })
+  assert.ok(view.find({ text: /cli_added_2/ }))
+  assert.ok(view.find({ text: /飞书机器人已创建/ }))
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+})
+
+test('B2 & B3 & Polish regressions: snapshot push keeps cleared drafts, multi-app rename & manual add align drafts, leaving Settings or exiting edit resets confirms, and deleting last app resets tab', async () => {
+  const app1: BridgeAppSnapshot = {
+    appId: 'cli_app_1',
+    domain: 'https://open.feishu.cn',
+    targetBot: '主理人',
+    enabled: true,
+    legacyPrimary: true,
+    hasAppSecret: true,
+    webhookConfigured: true,
+    webhookUrlPreview: 'https://hooks.orca.test/…',
+    routes: [{ name: '主理人', webhookConfigured: true, webhookUrlPreview: 'https://hooks.orca.test/…', isDefault: true }],
+    allowedChatIds: ['oc_hq'],
+    allowGroupPrefixWithoutMention: false,
+    groupReplyMode: 'in-place',
+    connection: {
+      state: 'connected',
+      since: 1_795_666_800_000,
+      transportKind: 'direct',
+      callbackUrl: 'http://127.0.0.1:41937',
+      botOpenId: 'ou_…bot1',
+      botInfoStatus: 'ok',
+      botInfoRetryCount: 0
+    },
+    ownerPairing: { ownerOpenId: 'ou_…own1', ownerUnionId: 'on_…un1', ownerName: 'Owner', pairedAt: 1_795_666_800_000 },
+    stats: { totalRequests: 0, inFlight: 0, completed: 0, failedOrTimeout: 0, notifications: 0 }
+  }
+  const app2: BridgeAppSnapshot = {
+    ...app1,
+    appId: 'cli_app_2',
+    targetBot: '研发专家',
+    legacyPrimary: false,
+    ownerPairing: { ownerOpenId: 'ou_…own2', ownerName: 'Dev', pairedAt: 1_795_666_810_000 }
+  }
+
+  let state = makeSnapshot({
+    apps: [app1, app2],
+    appId: app1.appId,
+    targetBot: app1.targetBot,
+    hasAppSecret: true,
+    connection: app1.connection,
+    ownerPairing: app1.ownerPairing
+  })
+
+  const upserts: unknown[] = []
+  let simulateMidFlightSnapshotOnRename = true
+  let panelRef: TestPanel | undefined
+
+  const host = mockHost({
+    requests: {
+      'bridge.getSnapshot': () => state,
+      'bridge.clearSecret': () => ({ ok: true as const, hasAppSecret: false }),
+      'bridge.deleteApp': ({ appId }) => {
+        const nextApps = state.apps.filter((a) => a.appId !== appId)
+        state = {
+          ...state,
+          apps: nextApps,
+          ...(nextApps.length === 0 ? { appId: '', hasAppSecret: false } : {})
+        }
+        return state
+      },
+      'bridge.upsertApp': async (input) => {
+        upserts.push(input)
+        if (input.mode === 'add') {
+          const created: BridgeAppSnapshot = {
+            ...app2,
+            appId: input.appId,
+            domain: input.domain ?? 'https://open.feishu.cn',
+            targetBot: input.targetBot || 'NewBot',
+            hasAppSecret: Boolean(input.appSecret)
+          }
+          state = { ...state, apps: [...state.apps, created] }
+          return state
+        }
+        const prevId = input.previousAppId || input.appId
+        state = {
+          ...state,
+          apps: state.apps.map((a) =>
+            a.appId === prevId
+              ? {
+                  ...a,
+                  appId: input.appId,
+                  domain: input.domain ?? a.domain,
+                  hasAppSecret: input.appSecret ? true : a.hasAppSecret
+                }
+              : a
+          )
+        }
+        // Simulate worker emitting a snapshot before upsertApp RPC promise resolves.
+        if (simulateMidFlightSnapshotOnRename && prevId !== input.appId && panelRef) {
+          simulateMidFlightSnapshotOnRename = false
+          void panelRef.post('bridge.snapshot', state)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        return state
+      }
+    }
+  })
+
+  view = await mount(panel, { host })
+  panelRef = view
+
+  // B2.1: Cleared drafts in edit mode are NOT overwritten when bridge.snapshot pushes for the same app.
+  await view.select({ label: '主导航' }, 'settings')
+  await view.press({ text: '编辑' })
+  await view.press({ text: '修改凭证' })
+  await view.type({ label: '绑定 Orca Bot' }, '', { replace: true })
+  await view.type({ label: '请求超时（秒）' }, '', { replace: true })
+  await view.type({ label: 'Feishu App ID' }, '', { replace: true })
+
+  await view.post('bridge.snapshot', { ...state, stats: { ...state.stats, dedupedMessages: 9 } })
+  assert.equal(view.valueOf({ label: '绑定 Orca Bot' }), '')
+  assert.equal(view.valueOf({ label: '请求超时（秒）' }), '')
+  assert.equal(view.valueOf({ label: 'Feishu App ID' }), '')
+
+  // B3.1 & B3.2: Exiting credentials edit via 取消/保存凭证/清除 Secret clears confirmDelete and replaceDisclosure.
+  await view.toggle({ type: 'Collapsible', label: '一键新建并替换当前飞书应用' })
+  assert.ok(view.find({ text: '一键新建并替换当前应用' }))
+  await view.press({ text: '删除应用' })
+  assert.ok(view.find({ text: '确认删除' }))
+  await view.press(view.findAll({ text: '取消' })[1]) // credentials 取消
+  assert.equal(view.find({ text: '确认删除' }), null)
+  assert.equal(view.find({ label: 'Feishu App ID' }), null)
+
+  await view.press({ text: '修改凭证' })
+  assert.equal(view.find({ text: '一键新建并替换当前应用' }), null, 'replace disclosure reset')
+  await view.toggle({ type: 'Collapsible', label: '一键新建并替换当前飞书应用' })
+  await view.press({ text: '删除应用' })
+  await view.press({ text: '清除 Secret' })
+  assert.equal(view.find({ text: '确认删除' }), null, 'clearSecret resets confirmDelete')
+  assert.equal(view.find({ label: 'Feishu App ID' }), null)
+
+  // 保存凭证 also clears confirmDelete & replaceDisclosure.
+  await view.press({ text: '修改凭证' })
+  assert.equal(view.find({ text: '一键新建并替换当前应用' }), null, 'replace disclosure reset after clearSecret')
+  await view.toggle({ type: 'Collapsible', label: '一键新建并替换当前飞书应用' })
+  await view.type({ label: 'Feishu App ID' }, 'cli_app_1_tmp', { replace: true })
+  await view.press({ text: '删除应用' })
+  await view.type({ label: 'Feishu App ID' }, 'cli_app_1', { replace: true })
+  await view.select({ label: 'Open API 域名' }, 'https://open.larksuite.com')
+  await view.press({ text: '保存凭证' })
+  assert.equal(view.find({ text: '确认删除' }), null, 'saveCredentials resets confirmDelete')
+
+  // B3.3: Leaving 设置 tab resets all edit and confirmation states (Section 1 is still open from B2.1).
+  await view.press({ text: '改备注' })
+  await view.press({ text: '修改凭证' })
+  await view.press({ text: '删除应用' })
+  await view.select({ label: '主导航' }, 'apps')
+  await view.select({ label: '主导航' }, 'settings')
+  assert.equal(view.findAll({ type: 'Input' }).length, 0, 'leaving 设置 tab resets edit states')
+  assert.equal(view.find({ text: '确认删除' }), null, 'leaving 设置 tab resets confirmDelete')
+
+  // B2.2: Renaming non-first app App ID & domain keeps selection and aligns drafts even with mid-flight snapshot push.
+  await view.select({ label: '当前配置应用' }, 'cli_app_2')
+  await view.press({ text: '修改凭证' })
+  await view.type({ label: 'Feishu App ID' }, 'cli_app_2_renamed', { replace: true })
+  await view.select({ label: 'Open API 域名' }, 'https://open.larksuite.com')
+  await view.press({ text: '保存凭证' })
+  assert.equal(view.valueOf({ label: '当前配置应用' }), 'cli_app_2_renamed')
+  const credKv = keyValueMap(view, '应用凭证与连接诊断')
+  assert.equal(credKv['Feishu App ID'], 'cli_app_2_renamed')
+  assert.equal(credKv['Open API 域名'], 'Lark 国际版 (open.larksuite.com)')
+  await view.press({ text: '编辑' })
+  assert.equal(view.valueOf({ label: '绑定 Orca Bot' }), '研发专家', 'drafts align to renamed app, not apps[0]')
+  await view.press({ text: '取消' })
+
+  // Polish #4: Manual add app from + 添加应用 closes add card, selects new app, and never leaks secret.
+  await view.press({ text: '添加应用' })
+  await view.select({ label: '添加方式' }, 'manual')
+  await view.type({ label: '新应用 App ID' }, 'cli_app_3')
+  await view.type({ label: '新应用 App Secret' }, 'sec_manual_secret_3')
+  await view.type({ label: '新应用绑定 Orca Bot' }, 'Codex')
+  await view.press({ text: '添加并连接' })
+  assert.equal((upserts.at(-1) as { appId: string }).appId, 'cli_app_3')
+  assert.equal(JSON.stringify(view.tree()).includes('sec_manual_secret_3'), false)
+  assert.equal(view.valueOf({ label: '当前配置应用' }), 'cli_app_3')
+
+  // Polish #3: Multi-app replace registration on non-first app (index 1, not apps[0]) auto-selects targetAppId and displays success Callout.
+  assert.equal(view.valueOf({ label: '当前配置应用' }), 'cli_app_3')
+  state = {
+    ...state,
+    apps: state.apps
+      .filter((a) => a.appId !== 'cli_app_3')
+      .map((a) => (a.appId === 'cli_app_2_renamed' ? { ...a, appId: 'cli_app_2_replaced' } : a)),
+    registration: {
+      state: 'succeeded',
+      mode: 'replace',
+      appId: 'cli_app_2_replaced',
+      targetAppId: 'cli_app_2_replaced',
+      targetBot: '研发专家',
+      brand: 'feishu',
+      ownerPrebound: true,
+      finishedAt: 1_795_666_985_000
+    }
+  }
+  await view.post('bridge.snapshot', state)
+  assert.equal(view.valueOf({ label: '当前配置应用' }), 'cli_app_2_replaced')
+  assert.ok(view.find({ text: /飞书机器人已创建/ }))
+  await view.press({ text: '知道了' })
+
+  // Polish #1: Deleting all remaining apps while on 设置 tab resets activeTab back to 'apps' when a new app is added later.
+  for (const id of ['cli_app_2_replaced', 'cli_app_1']) {
+    await view.select({ label: '主导航' }, 'settings')
+    if (view.find({ type: 'Select', label: '当前配置应用' })) {
+      await view.select({ label: '当前配置应用' }, id)
+    }
+    await view.press({ text: '删除应用' })
+    await view.press({ text: '确认删除' })
+  }
+  assert.equal(view.find({ type: 'Tabs', label: '主导航' }), null)
+  await view.post('bridge.snapshot', makeSnapshot({ apps: [app1], appId: app1.appId, targetBot: app1.targetBot }))
+  assert.equal(view.valueOf({ label: '主导航' }), 'apps', 'lands on apps tab instead of stale settings tab')
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+})
+
+test('B4 regression: unconfigured state renders default-open unbound local bots collapsible with quick-create and manual prefill', async () => {
+  let state = makeSnapshot({
+    apps: [],
+    appId: '',
+    hasAppSecret: false,
+    webhookConfigured: false,
+    routes: [],
+    discoveredBotRoutes: [
+      { name: '开发专家', webhookConfigured: true, webhookUrlPreview: 'https://hooks.orca.test/…', isDefault: false },
+      { name: '运维小助手', webhookConfigured: false, webhookUrlPreview: '', isDefault: false }
+    ],
+    connection: {
+      state: 'unconfigured',
+      since: 1_795_666_800_000,
+      transportKind: 'none',
+      botInfoStatus: 'idle',
+      botInfoRetryCount: 0
+    }
+  })
+
+  const starts: unknown[] = []
+  const host = mockHost({
+    requests: {
+      'bridge.getSnapshot': () => state,
+      'bridge.startAppRegistration': (input) => {
+        starts.push(input)
+        state = {
+          ...state,
+          registration: {
+            state: 'waiting',
+            mode: 'add',
+            targetBot: input.targetBot,
+            verificationUrl: LINK,
+            startedAt: 1_795_666_800_000,
+            expiresAt: 1_795_667_400_000
+          }
+        }
+        return state.registration
+      },
+      'bridge.cancelAppRegistration': () => {
+        state = { ...state, registration: { state: 'idle' } }
+        return state.registration
+      }
+    }
+  })
+
+  view = await mount(panel, { host })
+  assert.equal(view.find({ type: 'Tabs', label: '主导航' }), null)
+  const unboundCollapsible = view.find({ type: 'Collapsible', label: '未接入飞书的本地 Bot (2)' })
+  assert.ok(unboundCollapsible)
+  // Default open on apps.length === 0: items are immediately visible without toggling.
+  assert.ok(view.find({ text: '开发专家' }))
+  assert.ok(view.find({ text: '运维小助手' }))
+
+  // Clicking 手动 switches add tab to manual with Target Bot prefilled, then quick-create switches back to oneclick and shows link.
+  await view.press(view.findAll({ text: '手动' })[1])
+  assert.equal(view.valueOf({ label: '新应用绑定 Orca Bot' }), '运维小助手')
+
+  await view.press(view.findAll({ type: 'Button', text: '一键创建' })[0])
+  assert.deepEqual(starts, [{ addNew: true, targetBot: '开发专家' }])
+  assert.equal(view.valueOf({ label: '添加方式' }), 'oneclick')
+  assert.ok(view.find({ text: /正在为「开发专家」创建飞书机器人/ }))
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
 })
